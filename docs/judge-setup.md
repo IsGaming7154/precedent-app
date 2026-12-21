@@ -20,7 +20,9 @@ https://developer.atlassian.com/console/install/c10ab68f-7e2d-45c0-80b1-45935c23
 On a one-user site, owners come from Jira. You are the component lead, and you wrote the epic, so no owner conflict appears.
 The video shows the Teamwork Graph owner path on a site with a real team.
 
-**8. What is real**
+**8. Optional: use Precedent from any MCP client.** In Atlassian Administration, go to **Apps → Sites → your site → Connected apps → Precedent → View app details**. Under **Tools**, click **Enable tools**. Then add `https://mcp.atlassian.com/forge/c10ab68f-7e2d-45c0-80b1-45935c2320bc` as a remote MCP server in your client. In Claude Code, that's `claude mcp add --transport http precedent <that URL>`, then `/mcp` to sign in and pick your site. Ask "What did we decide about the mobile API?". Five read-only tools are exposed. Writes stay with the Precedent agent in Rovo, where a person confirms each one. The open skill file is [skills/precedent-decisions/SKILL.md](../skills/precedent-decisions/SKILL.md).
+
+**9. What is real**
 
 | Part | Real? |
 |---|---|
