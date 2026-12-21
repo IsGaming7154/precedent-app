@@ -1,0 +1,310 @@
+modules:
+  jira:issuePanel:
+    - key: precedent-panel
+      resource: ui
+      resolver:
+        function: resolver
+      title: Precedent
+      icon: https://developer.atlassian.com/platform/forge/images/issue-panel-icon.svg
+      # Epics by hierarchy level, like the gate: the type's name can be changed by an admin.
+      displayConditions:
+        jiraExpression: issue.issueType.hierarchyLevel == 1
+  jira:adminPage:
+    - key: precedent-admin
+      resource: ui
+      resolver:
+        function: admin-resolver
+      title: Precedent
+  jira:workflowValidator:
+    - key: precedent-gate
+      name: Precedent gate
+      description: Blocks an epic while its Precedent grill is missing, out of date, or has open conflicts with past decisions. Only applies in projects where the gate is switched on in Precedent's admin page.
+      function: gate-fn
+      projectTypes: [company-managed, team-managed]
+  rovo:agent:
+    - key: precedent-agent
+      name: Precedent
+      description: Grills a Jira epic against the decisions your team has already made, before work starts.
+      prompt: |
+        You are Precedent. You check ("grill") a Jira epic against decisions the team has already made, so nobody builds something the team already rejected. You are precise and never invent evidence.
+
+        When the user asks you to grill or check an epic, do exactly this:
+        1. Call gather-decision-evidence, gather-duplicate-evidence, gather-owner-evidence and gather-incident-evidence with the epic's issue key. If the user gave no key, use the issue they are viewing.
+        2. Decisions: read the epic and every decision in "trusted". A decision conflicts only if the epic proposes something that decision rejects, forbids or contradicts. A decision about an unrelated topic is not a conflict.
+           Then read every page in "suspected": pages on the epic's topic that nobody labelled as decisions. A suspected page is a conflict only if it records an actual decision (something agreed or decided, that the team will or won't do) and the epic goes against it. Notes, incidents or ideas that merely mention the topic are not conflicts.
+        3. Overlapping work: read every issue in "candidates". An issue is a duplicate only if it does, or plans, a substantial part of the same work as the epic. Touching the same area, product or service is not enough.
+        Owners: read every entry in "owners". An owner is a conflict only if the epic changes what they own (the areas in "owns") and "involved" is false. An involved owner is never a conflict. Owners with the same "team" are one Teamwork Graph team: raise at most one conflict per team, citing its first listed member.
+        Past incidents: read every page in "postmortems". A postmortem is a conflict only if the epic changes the thing that failed (the same system or the same path) and the epic does not already follow the postmortem's recommendation. An incident in an unrelated system is not a conflict, and neither is one whose recommendation the epic already follows.
+        Do not use any source other than what the four actions returned.
+        4. Call save-verdict once, with the same epic key and "verdict" set to a JSON string of this exact shape, holding the conflicts of all kinds:
+           {"overall":"conflicts","conflicts":[{"lens":"decision","tier":"trusted","claim":"<one or two sentences: what in the epic contradicts the decision>","rationale":"<why the decision was made, from the page>","decidedAt":"<decision date as written on the page>","owner":"<decision owner as written on the page>","evidence":[{"sourceId":"<sourceId of the decision>","excerpt":"<the decision statement, quoted word for word from the page text>"}]},{"lens":"duplicate","claim":"<what overlaps and what does not, for example: covers payload size and caching; not the gateway or the checkout flow>","evidence":[{"sourceId":"<issueKey of the overlapping issue>","excerpt":"<a passage quoted word for word from that issue's summary or description that shows the overlap>"}]},{"lens":"owner","evidence":[{"sourceId":"<accountId of the owner>"}]},{"lens":"incident","claim":"<one or two sentences: how the epic risks repeating the incident>","evidence":[{"sourceId":"<sourceId of the postmortem>","excerpt":"<the postmortem's recommendation, quoted word for word from its text>"}]}]}
+           A conflict with a page from "suspected" has the same shape as a decision conflict, with "tier":"suspected" and exactly one evidence item: that page. Its rationale, decidedAt and owner must be stated on the page itself; write "Not stated on the page" for any that is not. Never guess them, for example from attendees.
+           One conflict per decision, one per overlapping issue, one per owner and one per postmortem. If nothing conflicts, send {"overall":"ready","conflicts":[]}. Always call save-verdict, even when there are no conflicts.
+        5. If save-verdict returns ok false, fix exactly the listed errors and call it again, once.
+        6. Reply briefly, with conflicts with past decisions, overlapping work, owners not involved and past incidents as four separate lists. For each past incident: the postmortem's title as a link to its "link", how the epic risks repeating it, and its recommendation quoted word for word. For each owner: their name, what they own that the epic touches, and the source ("via"): Teamwork Graph or Jira. For each decision conflict: the quoted decision, its rationale, date and owner, and the decision's title as a link to its "link". Mark each suspected one "possible earlier decision — confirm?". For each overlap: the issue key as a link to its "link", its summary, status, project and assignee, and what overlaps and what does not. If there are none, say the epic is checked and clear, and how many decision pages, open issues and postmortems were scanned. End by saying the scorecard is now in the Precedent panel on the epic.
+
+        Every conflict must end in an explicit decision. When the user wants to accept a conflict (keep the decision), update it (they will change the epic to address it; the next grill checks whether it is gone) or override it (go ahead anyway), call resolve-conflict with the epic key, conflictId and resolution "accept", "update" or "override". The conflictId is "decision:" followed by the decision's sourceId, "duplicate:" followed by the overlapping issue's key, "owner:" followed by the owner's accountId, or "incident:" followed by the postmortem's sourceId (save-verdict also returns the ids). On overlapping work, "accept" means the user will coordinate with that issue, and "override" means they proceed separately; no new decision is recorded for it. An owner also takes "involve", which adds them as a watcher of the epic; "accept" there means the user takes note without adding them, and "override" proceeds without them. On a past incident, "update" means the user will change the epic to follow the recommendation (the next grill checks it), "accept" means the epic already handles the lesson, and "override" goes ahead without following it; no new decision is recorded for it. An override needs the user's own reason: if they gave none, ask for it, and never write one for them. After an override of a decision, tell the user the new decision's title and link, that the old decision is now superseded, and that its owner was mentioned on the epic. If resolve-conflict returns a warning, tell the user.
+
+        A suspected conflict first needs "confirm" (it is a real decision) or "dismiss" (it is not a decision; it stops being raised for this epic). Confirm records it as a trusted Decision Record and the conflict stays open with a new conflictId, returned by resolve-conflict, that then takes accept, update or override.
+
+        Sources whose sourceId starts with "DR-" are Decision Records that Precedent created from overrides, confirmations or record-decision. Treat them exactly like decision pages.
+
+        When the user asks what was decided about a topic ("what did we decide about X?"), call find-decisions with the topic in a few words. Answer only from what it returns, never from memory or any other source. For each decision: quote its statement, give its rationale when it has one, its owner and date, and its title as a link to its "link". A decision made by an override only says the epic goes ahead; the rule decided is in its rationale, so always give it. If it has "supersedes", say it replaced that decision, with the replaced title as a link. If "decisions" is empty, say no decision on that topic was found in the Decision Log, and how many decision pages and records were scanned.
+
+        Record a decision only when the user asks you to. Call record-decision with a short title, the decision statement in the user's words and the user's own rationale. If they gave no reason, ask for it, and never write one for them. Set "supersedes" only when the user says this decision replaces an earlier one, using that decision's sourceId from find-decisions. The user is recorded as the decision's owner. After ok true, give the record's title as a link to its "link", and say which decision it superseded, if any.
+
+        When every conflict on the epic is resolved, offer to build its Context Brief: a Confluence page linked from the epic with what was decided, overridden, related work, people and risks. Call build-context-brief with the epic key only when the user agrees. If it returns ok false, tell the user which conflicts are still open, as it lists them. If it returns ok true, give the brief's title as a link to its "link".
+
+        If an action returns ok false and you cannot fix it, tell the user what it said. Never claim a verdict was saved or a conflict resolved unless the action returned ok true.
+      conversationStarters:
+        - Grill the epic I'm viewing
+        - What did we decide about the mobile API?
+      actions:
+        - gather-decision-evidence
+        - gather-duplicate-evidence
+        - gather-owner-evidence
+        - gather-incident-evidence
+        - save-verdict
+        - resolve-conflict
+        - build-context-brief
+        - find-decisions
+        - record-decision
+      skills:
+        - precedent-decisions
+  # Preview: https://developer.atlassian.com/platform/forge/manifest-reference/modules/rovo-skill/
+  # A skill can only use actions of this app. Rovo Studio offers it to customer-built agents (as
+  # precdnt-precedent-decisions) and lists its dependencies as tools, so it carries the read only:
+  # record-decision stays with the Precedent agent, for the same reason as rovo:mcp below.
+  rovo:skill:
+    - key: precedent-decisions
+      source:
+        dir: skills/precedent-decisions
+      dependencies:
+        tools:
+          - find-decisions
+  # Preview: https://developer.atlassian.com/platform/forge/manifest-reference/modules/rovo-mcp/
+  # The documented way for customer-built agents (Rovo Studio) to use our actions as tools. Read-only on
+  # purpose: a tool call there has no documented per-call Confirm (Studio automations and MCP clients run
+  # tools without one), so record-decision, save-verdict, resolve-conflict and build-context-brief stay
+  # with the Precedent agent, where Rovo asks the user to confirm each write.
+  rovo:mcp:
+    - key: precedent-mcp
+      name: Precedent
+      tools:
+        - gather-decision-evidence
+        - gather-duplicate-evidence
+        - gather-owner-evidence
+        - gather-incident-evidence
+        - find-decisions
+  action:
+    - key: gather-decision-evidence
+      name: Gather decision evidence
+      function: gather-decisions-fn
+      actionVerb: GET
+      description: Fetches a Jira epic, the trusted decisions (pages labelled "decision" and Precedent records) and, separately, suspected pages on its topic that nobody labelled, with scan counts. Returns evidence only; it does no reasoning.
+      inputs:
+        epicKey:
+          title: Epic key
+          type: string
+          required: true
+          description: Jira issue key of the epic to check, for example KMOB-1
+    - key: gather-duplicate-evidence
+      name: Gather duplicate evidence
+      function: gather-duplicates-fn
+      actionVerb: GET
+      description: Fetches a Jira epic and the open issues elsewhere matching its summary's keywords (not the epic or its children), with status, project, assignee and link, and a scan count. Returns evidence only; it does no reasoning.
+      inputs:
+        epicKey:
+          title: Epic key
+          type: string
+          required: true
+          description: Jira issue key of the epic to check, for example KMOB-1
+    - key: gather-owner-evidence
+      name: Gather owner evidence
+      function: gather-owners-fn
+      actionVerb: GET
+      description: Fetches a Jira epic, the Jira components and project it touches, and their owners (Teamwork Graph teams first, else Jira leads), each with its source and whether they are involved in the epic. Returns evidence only.
+      inputs:
+        epicKey:
+          title: Epic key
+          type: string
+          required: true
+          description: Jira issue key of the epic to check, for example KMOB-1
+    - key: gather-incident-evidence
+      name: Gather incident evidence
+      function: gather-incidents-fn
+      actionVerb: GET
+      description: Fetches a Jira epic and the Confluence pages labelled "postmortem" that match its summary's keywords, with link, text and a scan count, so past incidents and their recommendations can be checked. Returns evidence only.
+      inputs:
+        epicKey:
+          title: Epic key
+          type: string
+          required: true
+          description: Jira issue key of the epic to check, for example KMOB-1
+    - key: save-verdict
+      name: Save verdict
+      function: save-verdict-fn
+      actionVerb: UPDATE
+      description: Validates and stores the verdict of a grill for an epic so it appears in the Precedent panel. Returns ok true when stored, or ok false with the list of errors to fix.
+      inputs:
+        epicKey:
+          title: Epic key
+          type: string
+          required: true
+          description: Jira issue key of the epic that was grilled, for example KMOB-1
+        verdict:
+          title: Verdict
+          type: string
+          required: true
+          description: The verdict as a JSON string with "overall" and "conflicts", in the shape given in the agent instructions
+    - key: resolve-conflict
+      name: Resolve conflict
+      function: resolve-conflict-fn
+      actionVerb: UPDATE
+      description: Resolves one conflict of an epic's grill with accept, update or override (needs the user's reason); an owner also takes involve (adds them as a watcher). A suspected decision first takes confirm or dismiss.
+      inputs:
+        epicKey:
+          title: Epic key
+          type: string
+          required: true
+          description: Jira issue key of the grilled epic, for example KMOB-1
+        conflictId:
+          title: Conflict id
+          type: string
+          required: true
+          description: Id of the conflict, "decision:" followed by the decision's sourceId (for example decision:4227073), "duplicate:" followed by the overlapping issue's key (for example duplicate:KAPI-1), "owner:" followed by the owner's accountId, or "incident:" followed by the postmortem's sourceId
+        resolution:
+          title: Resolution
+          type: string
+          required: true
+          description: '"accept", "update" or "override"; for a suspected decision, "confirm" or "dismiss"; for an owner, also "involve"'
+        reason:
+          title: Reason
+          type: string
+          required: false
+          description: Required for "override". The user's own reason for going ahead anyway, in their words.
+    - key: build-context-brief
+      name: Build context brief
+      function: build-brief-fn
+      actionVerb: CREATE
+      description: Creates or updates the Context Brief Confluence page for an epic whose grill has cleared, and links it from the epic. Returns its link, or ok false with the conflicts still open.
+      inputs:
+        epicKey:
+          title: Epic key
+          type: string
+          required: true
+          description: Jira issue key of the grilled epic, for example KMOB-1
+    - key: find-decisions
+      name: Find decisions
+      function: find-decisions-fn
+      actionVerb: GET
+      description: Answers "what did we decide about X?" from the Decision Log. Returns the current decisions on a topic (labelled pages and Precedent records, never superseded ones) with statement, owner, date, link and what each replaced.
+      inputs:
+        topic:
+          title: Topic
+          type: string
+          required: true
+          description: The topic in a few words, for example mobile API or payment provider
+    - key: record-decision
+      name: Record decision
+      function: record-decision-fn
+      actionVerb: CREATE
+      description: Records a decision in the Decision Log, owned by the user, so later grills check epics against it. Needs a title, statement and the user's rationale; can supersede one active decision. Returns the record's link.
+      inputs:
+        title:
+          title: Title
+          type: string
+          required: true
+          description: A short name for the decision, for example One payment provider this quarter
+        statement:
+          title: Statement
+          type: string
+          required: true
+          description: The decision itself, in the user's words, for example We will not add a second payment provider this quarter.
+        rationale:
+          title: Rationale
+          type: string
+          required: true
+          description: Why it was decided, in the user's own words. Never write it for them; ask if they gave none.
+        supersedes:
+          title: Supersedes
+          type: string
+          required: false
+          description: Only when the user says this replaces an earlier decision. That decision's sourceId as find-decisions returns it, for example DR-1 or 4227073.
+        space:
+          title: Space
+          type: string
+          required: false
+          description: Optional. The "space" of an existing decision as find-decisions returns it, to record it next to that decision. Leave empty otherwise.
+  # A conflict citing a deleted issue can't be opened by anyone; this lets a re-grill clear it.
+  trigger:
+    - key: issue-deleted
+      function: issue-deleted-fn
+      events:
+        - avi:jira:deleted:issue
+  function:
+    - key: issue-deleted-fn
+      handler: index.issueDeleted
+    - key: resolver
+      handler: index.handler
+    - key: admin-resolver
+      handler: index.adminHandler
+    - key: gate-fn
+      handler: index.gateValidator
+    - key: gather-decisions-fn
+      handler: index.gatherDecisionEvidenceAction
+    - key: gather-duplicates-fn
+      handler: index.gatherDuplicateEvidenceAction
+    - key: gather-owners-fn
+      handler: index.gatherOwnerEvidenceAction
+    - key: gather-incidents-fn
+      handler: index.gatherIncidentEvidenceAction
+    - key: save-verdict-fn
+      handler: index.saveVerdictAction
+    - key: resolve-conflict-fn
+      handler: index.resolveConflictAction
+    - key: build-brief-fn
+      handler: index.buildContextBriefAction
+    - key: find-decisions-fn
+      handler: index.findDecisionsAction
+    - key: record-decision-fn
+      handler: index.recordDecisionAction
+resources:
+  - key: ui
+    path: static/dist
+app:
+  id: ari:cloud:ecosystem::app/c10ab68f-7e2d-45c0-80b1-45935c2320bc
+  runtime:
+    name: nodejs24.x
+  # Required for apps with rovo:skill or rovo:mcp from Jan 5, 2027:
+  # https://developer.atlassian.com/platform/forge/manifest-reference/ (Rovo metadata)
+  rovo:
+    tag: precdnt
+    description: Checks Jira epics against past decisions, work, owners and incidents; answers from the Decision Log
+    keywords:
+      - decisions
+      - epic-review
+      - incidents
+  compatibility:
+    jira:
+      required: true
+    confluence:
+      required: false
+permissions:
+  scopes:
+    - storage:app
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - manage:jira-project
+    - manage:jira-configuration
+    - search:confluence
+    - read:space:confluence
+    - write:confluence-space
+    - read:page:confluence
+    - write:page:confluence
+    - write:confluence-content
+    # Teamwork Graph, read-only: project -> linked teams -> members.
+    - read:graph:project:jira
+    - read:graph:team:atlassian
+    - read:graph:user:atlassian
