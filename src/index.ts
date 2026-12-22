@@ -1,4 +1,5 @@
 import Resolver from '@forge/resolver';
+import { kvs } from '@forge/kvs';
 import { briefBlocked, buildContextBrief, findDecisions, gateCheck, gatherDecisionEvidence, gatherDuplicateEvidence, gatherIncidentEvidence, gatherOwnerEvidence, readVerdict, recordDecision, resolveConflict, saveVerdict } from './core';
 import { addGate, currentUser, forgeWorkspace, gateProjects, gateWorkspace, loadDemoStep, recordDeletedIssue, resetDemo, setGate } from './forge';
 
@@ -10,8 +11,14 @@ const resolver = new Resolver();
 // blocked: why Generate Context Brief is off ('' when the grill has cleared), from the same core check the action runs.
 resolver.define('getVerdict', async ({ context }) => {
   const key = context.extension.issue.key;
-  const [verdict, brief] = await Promise.all([readVerdict(forgeWorkspace, key), forgeWorkspace.brief(key)]);
-  return { verdict, brief, blocked: briefBlocked(verdict) };
+  const [verdict, brief, grillingSince] = await Promise.all([readVerdict(forgeWorkspace, key), forgeWorkspace.brief(key), kvs.get<number>(`grilling:${key}`)]);
+  return { verdict, brief, blocked: briefBlocked(verdict), grillingSince: grillingSince ?? 0 };
+});
+// Jira can reload the panel's iframe when Rovo chat opens, which kills the panel's poll, so the
+// grill start is kept in storage and a reloaded panel picks the poll back up.
+resolver.define('grillStarted', async ({ context }) => {
+  await kvs.set(`grilling:${context.extension.issue.key}`, Date.now());
+  return { ok: true };
 });
 resolver.define('buildBrief', async ({ context }) => {
   const res = await buildContextBrief(forgeWorkspace, context.extension.issue.key, await currentUser());

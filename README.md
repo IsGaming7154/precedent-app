@@ -1,5 +1,9 @@
 # Precedent: judge setup (about 10 minutes)
 
+**Demo video (4 min):** https://youtu.be/TvYMZtH3ZNs
+
+[![Precedent demo video](https://img.youtube.com/vi/TvYMZtH3ZNs/hqdefault.jpg)](https://youtu.be/TvYMZtH3ZNs)
+
 **1. Install link** (open it while signed in to your site):
 
 ```

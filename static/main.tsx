@@ -18,14 +18,33 @@ function Panel({ issueKey }: { issueKey: string }) {
 
   const load = () =>
     invoke('getVerdict').then((r) => {
-      const { verdict, brief, blocked } = r as { verdict: Verdict | null; brief: Brief | null; blocked: string };
+      const { verdict, brief, blocked, grillingSince } = r as { verdict: Verdict | null; brief: Brief | null; blocked: string; grillingSince: number };
       setVerdict(verdict);
       setBrief(brief);
       setBlocked(blocked);
-      return verdict;
+      return { verdict, grillingSince };
     });
+  // Poll every 5s, until 5 minutes after the grill started, for a verdict newer than `before`.
+  function watch(before: string | undefined, since: number) {
+    clearInterval(timer.current);
+    timer.current = setInterval(async () => {
+      const r = await load().catch(() => null);
+      const fresh = r?.verdict && r.verdict.createdAt !== before;
+      if (fresh) setNote('');
+      if (fresh || Date.now() - since > 5 * 60_000) clearInterval(timer.current);
+    }, 5000);
+  }
   useEffect(() => {
-    load().catch((e) => setNote(`Could not load the verdict: ${e}`));
+    load()
+      .then(({ verdict, grillingSince }) => {
+        // A grill started in the last 5 minutes with no verdict since: the panel was reloaded mid-grill.
+        const pending = Date.now() - grillingSince < 5 * 60_000 && (!verdict || Date.parse(verdict.createdAt) < grillingSince);
+        if (pending) {
+          setNote('Grilling in Rovo chat… when Rovo asks you to review “Save verdict”, click Confirm. The scorecard then appears here.');
+          watch(verdict?.createdAt, grillingSince);
+        }
+      })
+      .catch((e) => setNote(`Could not load the verdict: ${e}`));
     return () => clearInterval(timer.current);
   }, []);
 
@@ -41,16 +60,9 @@ function Panel({ issueKey }: { issueKey: string }) {
     } catch {
       return setNote(unavailable);
     }
-    const before = verdict?.createdAt;
     setNote(`Grilling in Rovo chat… when Rovo asks you to review “Save verdict”, click Confirm. The scorecard then appears here. Rovo chat didn't open? ${manual}`);
-    // Poll every 5s for up to 5 minutes until the agent has stored a newer verdict.
-    let tries = 0;
-    clearInterval(timer.current);
-    timer.current = setInterval(async () => {
-      const v = await load().catch(() => null);
-      if (v && v.createdAt !== before) setNote('');
-      if ((v && v.createdAt !== before) || ++tries >= 60) clearInterval(timer.current);
-    }, 5000);
+    await invoke('grillStarted').catch(() => undefined);
+    watch(verdict?.createdAt, Date.now());
   }
 
   // One resolution at a time per panel: each one rewrites the whole stored verdict.
